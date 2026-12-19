@@ -19,6 +19,7 @@ type Options struct {
 	KeepAlive       uint16
 	CleanSession    bool
 	ProtocolVersion protocol.Version
+	SessionExpiry   *uint32
 	TLSConfig       *tls.Config
 	MaxPacketSize   int
 	ConnectTimeout  time.Duration
@@ -85,10 +86,19 @@ func WithCleanSession(clean bool) Option {
 
 // WithProtocolVersion selects the MQTT protocol version used by the client.
 // Supported versions are MQTT 3.1, 3.1.1, and 5.0. The default is MQTT 3.1.1.
-// For MQTT 5.0, a non-clean session requests the maximum Session Expiry Interval.
+// For MQTT 5.0, a non-clean session requests the maximum Session Expiry Interval
+// unless WithSessionExpiryInterval overrides it.
 func WithProtocolVersion(version protocol.Version) Option {
 	return func(o *Options) {
 		o.ProtocolVersion = version
+	}
+}
+
+// WithSessionExpiryInterval sets the MQTT 5.0 Session Expiry Interval in
+// seconds. It is only valid with WithProtocolVersion(protocol.Version50).
+func WithSessionExpiryInterval(seconds uint32) Option {
+	return func(o *Options) {
+		o.SessionExpiry = &seconds
 	}
 }
 

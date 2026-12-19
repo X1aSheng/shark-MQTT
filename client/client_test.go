@@ -93,6 +93,13 @@ func TestOptions(t *testing.T) {
 		}
 	})
 
+	t.Run("WithSessionExpiryInterval", func(t *testing.T) {
+		c := New(WithSessionExpiryInterval(30))
+		if c.opts.SessionExpiry == nil || *c.opts.SessionExpiry != 30 {
+			t.Errorf("expected session expiry 30 seconds, got %v", c.opts.SessionExpiry)
+		}
+	})
+
 	t.Run("WithMaxPacketSize", func(t *testing.T) {
 		c := New(WithMaxPacketSize(65536))
 		if c.opts.MaxPacketSize != 65536 {
@@ -151,6 +158,13 @@ func TestConnectRejectsUnsupportedProtocolVersion(t *testing.T) {
 	c := New(WithProtocolVersion(6))
 	if err := c.Connect(context.Background()); err == nil {
 		t.Fatal("Connect accepted an unsupported MQTT version")
+	}
+}
+
+func TestConnectRejectsSessionExpiryForMQTT311(t *testing.T) {
+	c := New(WithSessionExpiryInterval(30))
+	if err := c.Connect(context.Background()); err == nil {
+		t.Fatal("Connect accepted MQTT 5 Session Expiry with MQTT 3.1.1")
 	}
 }
 
@@ -580,6 +594,75 @@ func TestMQTT50PersistentSession(t *testing.T) {
 	defer second.Disconnect(context.Background())
 	if !second.sessionPresent {
 		t.Fatal("expected broker to resume the MQTT 5.0 persistent session")
+	}
+}
+
+func TestMQTT50SessionExpiryOptionIsEncoded(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	type handshakeResult struct {
+		expiry *uint32
+		err    error
+	}
+	result := make(chan handshakeResult, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			result <- handshakeResult{err: err}
+			return
+		}
+		defer conn.Close()
+		codec := protocol.NewCodec(0)
+		packet, err := codec.Decode(conn)
+		if err != nil {
+			result <- handshakeResult{err: err}
+			return
+		}
+		connect, ok := packet.(*protocol.ConnectPacket)
+		if !ok {
+			result <- handshakeResult{err: fmt.Errorf("expected CONNECT, got %T", packet)}
+			return
+		}
+		var expiry *uint32
+		if connect.Properties != nil {
+			expiry = connect.Properties.SessionExpiryInterval
+		}
+		if err := codec.Encode(conn, &protocol.ConnAckPacket{
+			FixedHeader: protocol.FixedHeader{PacketType: protocol.PacketTypeConnAck},
+			ReasonCode:  protocol.ConnAckAccepted,
+			Properties:  &protocol.Properties{},
+		}); err != nil {
+			result <- handshakeResult{err: err}
+			return
+		}
+		result <- handshakeResult{expiry: expiry}
+		_, _ = codec.Decode(conn)
+	}()
+
+	host, port := splitAddr(ln.Addr().String())
+	c := New(
+		WithHostPort(host, port),
+		WithClientID("session-expiry"),
+		WithProtocolVersion(protocol.Version50),
+		WithSessionExpiryInterval(37),
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := c.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer c.Disconnect(context.Background())
+
+	got := <-result
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if got.expiry == nil || *got.expiry != 37 {
+		t.Fatalf("CONNECT Session Expiry Interval = %v, want 37", got.expiry)
 	}
 }
 

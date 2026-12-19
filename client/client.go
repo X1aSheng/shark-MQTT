@@ -81,6 +81,9 @@ func (c *MQTTClient) Connect(ctx context.Context) error {
 	if !supported {
 		return fmt.Errorf("unsupported MQTT protocol version %d", c.opts.ProtocolVersion)
 	}
+	if c.opts.SessionExpiry != nil && !spec.Properties {
+		return fmt.Errorf("Session Expiry Interval requires MQTT 5.0")
+	}
 	if spec.Properties && c.opts.MaxPacketSize > 0 && uint64(c.opts.MaxPacketSize) > math.MaxUint32 {
 		return fmt.Errorf("maximum packet size %d exceeds MQTT 5 maximum %d", c.opts.MaxPacketSize, uint64(math.MaxUint32))
 	}
@@ -168,7 +171,10 @@ func (c *MQTTClient) Connect(ctx context.Context) error {
 	}
 	if spec.Properties {
 		pkt.Properties = &protocol.Properties{}
-		if !c.opts.CleanSession {
+		if c.opts.SessionExpiry != nil {
+			sessionExpiry := *c.opts.SessionExpiry
+			pkt.Properties.SessionExpiryInterval = &sessionExpiry
+		} else if !c.opts.CleanSession {
 			sessionExpiry := uint32(math.MaxUint32)
 			pkt.Properties.SessionExpiryInterval = &sessionExpiry
 		}
