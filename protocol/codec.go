@@ -513,6 +513,16 @@ func readVarInt(r io.Reader) (uint32, error) {
 		}
 		val += uint32(buf[0]&0x7F) * multiplier
 		if (buf[0] & 0x80) == 0 {
+			// MQTT-1.5.5-1: Variable Byte Integers must use the minimum
+			// encoding length. Rejecting a final zero in a multi-byte value
+			// (for example 0x80 0x00) prevents duplicate encodings and allocation
+			// ambiguity in property-length parsing.
+			if i > 0 && (buf[0]&0x7F) == 0 {
+				return 0, ErrMalformedPacket
+			}
+			if val > 268435455 {
+				return 0, ErrMalformedPacket
+			}
 			return val, nil
 		}
 		multiplier *= 128
@@ -521,6 +531,9 @@ func readVarInt(r io.Reader) (uint32, error) {
 }
 
 func writeVarInt(w io.Writer, val uint32) error {
+	if val > 268435455 {
+		return fmt.Errorf("protocol: varint %d exceeds MQTT maximum 268435455", val)
+	}
 	for {
 		encoded := byte(val % 128)
 		val /= 128

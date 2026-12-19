@@ -956,20 +956,7 @@ func readUint32FromReader(r *bytes.Reader) (uint32, error) {
 }
 
 func readVarIntFromReader(r *bytes.Reader) (uint32, error) {
-	var val uint32
-	var multiplier uint32 = 1
-	for i := 0; i < 4; i++ {
-		b, err := r.ReadByte()
-		if err != nil {
-			return 0, err
-		}
-		val += uint32(b&0x7F) * multiplier
-		if (b & 0x80) == 0 {
-			return val, nil
-		}
-		multiplier *= 128
-	}
-	return 0, fmt.Errorf("protocol: varint exceeds 4 bytes")
+	return readVarInt(r)
 }
 
 func readBinaryDataFromReader(r *bytes.Reader) ([]byte, error) {
