@@ -46,6 +46,9 @@ func (s *RetainedStore) topicKey(topic string) string {
 }
 
 func (s *RetainedStore) SaveRetained(ctx context.Context, msg *store.RetainedMessage) error {
+	if msg == nil {
+		return fmt.Errorf("store: cannot save nil retained message")
+	}
 	// Per MQTT spec, a retained message with zero-length payload deletes the existing retained message.
 	if len(msg.Payload) == 0 {
 		return s.DeleteRetained(ctx, msg.Topic)
@@ -111,14 +114,14 @@ func (s *RetainedStore) MatchRetained(ctx context.Context, pattern string) ([]*s
 	}
 
 	var messages []*store.RetainedMessage
-	for _, v := range vals {
+	for i, v := range vals {
 		raw, ok := v.(string)
 		if !ok {
 			continue // key expired or was deleted between SCAN and MGet
 		}
 		var msg store.RetainedMessage
 		if err := json.Unmarshal([]byte(raw), &msg); err != nil {
-			continue
+			return nil, fmt.Errorf("deserialize retained message %q: %w", keys[i], err)
 		}
 		// Verify topic matches MQTT pattern (not just Redis pattern).
 		if protocol.MatchTopic(pattern, msg.Topic) {

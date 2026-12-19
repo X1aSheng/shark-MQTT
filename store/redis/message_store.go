@@ -60,6 +60,9 @@ func (s *MessageStore) clientPattern(clientID string) string {
 }
 
 func (s *MessageStore) SaveMessage(ctx context.Context, clientID string, msg *store.StoredMessage) error {
+	if msg == nil {
+		return fmt.Errorf("store: cannot save nil message")
+	}
 	serialized, err := json.Marshal(msg)
 	if err != nil {
 		return fmt.Errorf("serialize message: %w", err)
@@ -127,15 +130,16 @@ func (s *MessageStore) ListMessages(ctx context.Context, clientID string) ([]*st
 		return nil, fmt.Errorf("get messages: %w", err)
 	}
 	messages := make([]*store.StoredMessage, 0, len(keys))
-	for _, v := range vals {
+	for i, v := range vals {
 		raw, ok := v.(string)
 		if !ok {
 			continue // key expired or was deleted between SCAN and MGet
 		}
 		var msg store.StoredMessage
-		if err := json.Unmarshal([]byte(raw), &msg); err == nil {
-			messages = append(messages, &msg)
+		if err := json.Unmarshal([]byte(raw), &msg); err != nil {
+			return nil, fmt.Errorf("deserialize message %q: %w", keys[i], err)
 		}
+		messages = append(messages, &msg)
 	}
 	return messages, nil
 }
