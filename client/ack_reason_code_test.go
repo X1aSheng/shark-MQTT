@@ -13,12 +13,10 @@ import (
 
 // ─── Defensive reason-code guards ─────────────────────────────
 //
-// The client must never report success when the peer declined. Today the path
-// is unreachable on the wire: Connect pins protocol.Version311, and a 3.1.1
-// codec rejects any ack longer than its two-byte form (decodeAckFields), so a
-// Reason Code cannot survive decoding. The guards are defensive depth for the
-// day the client negotiates MQTT 5.0, which is why these tests have to opt the
-// codec in explicitly via protocol.NewCodecForVersion.
+// The client must never report success when the peer declined. MQTT 5.0
+// acknowledgements carry Reason Codes, while 3.1.1's two-byte forms do not.
+// These unit tests install a v5 codec directly so each rejection path can be
+// exercised without depending on a live broker's response policy.
 
 // pipeReasonCodeClient wires a client onto one end of an in-memory pipe with an
 // MQTT 5.0 codec so acknowledgements carrying Reason Codes can be decoded, and

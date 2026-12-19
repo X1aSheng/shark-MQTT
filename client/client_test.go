@@ -86,6 +86,13 @@ func TestOptions(t *testing.T) {
 		}
 	})
 
+	t.Run("WithProtocolVersion", func(t *testing.T) {
+		c := New(WithProtocolVersion(protocol.Version50))
+		if c.opts.ProtocolVersion != protocol.Version50 {
+			t.Errorf("expected MQTT 5.0, got version %d", c.opts.ProtocolVersion)
+		}
+	})
+
 	t.Run("WithMaxPacketSize", func(t *testing.T) {
 		c := New(WithMaxPacketSize(65536))
 		if c.opts.MaxPacketSize != 65536 {
@@ -138,6 +145,13 @@ func TestOptions(t *testing.T) {
 			t.Errorf("connectTimeout: %v", c.opts.ConnectTimeout)
 		}
 	})
+}
+
+func TestConnectRejectsUnsupportedProtocolVersion(t *testing.T) {
+	c := New(WithProtocolVersion(6))
+	if err := c.Connect(context.Background()); err == nil {
+		t.Fatal("Connect accepted an unsupported MQTT version")
+	}
 }
 
 // ─── Simple state tests ───────────────────────────────────────
@@ -476,6 +490,96 @@ func TestConnectToBroker(t *testing.T) {
 
 	if c.IsConnected() {
 		t.Error("expected IsConnected() to return false after Disconnect")
+	}
+}
+
+func TestMQTT50ClientConnectAndPublish(t *testing.T) {
+	_, addr := startTestBroker(t)
+	host, port := splitAddr(addr)
+
+	subscriber := New(
+		WithHostPort(host, port),
+		WithClientID("mqtt5-subscriber"),
+		WithProtocolVersion(protocol.Version50),
+	)
+	received := make(chan string, 1)
+	subscriber.SetOnMessage(func(topic string, qos byte, payload []byte) {
+		received <- topic + ":" + string(payload)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := subscriber.Connect(ctx); err != nil {
+		t.Fatalf("MQTT 5.0 subscriber Connect: %v", err)
+	}
+	defer subscriber.Disconnect(context.Background())
+	if got := subscriber.codec.OutboundMaxPacketSize(); got != 256*1024 {
+		t.Fatalf("outbound max packet size = %d, want %d", got, 256*1024)
+	}
+	if err := subscriber.Connect(ctx); err == nil {
+		t.Fatal("second Connect succeeded on an active MQTT 5.0 client")
+	}
+	if got := subscriber.codec.OutboundMaxPacketSize(); got != 256*1024 {
+		t.Fatalf("failed Connect changed outbound max packet size to %d", got)
+	}
+	if _, err := subscriber.Subscribe(ctx, []TopicSubscription{{Topic: "mqtt5/basic", QoS: 1}}); err != nil {
+		t.Fatalf("MQTT 5.0 Subscribe: %v", err)
+	}
+
+	publisher := New(
+		WithHostPort(host, port),
+		WithClientID("mqtt5-publisher"),
+		WithProtocolVersion(protocol.Version50),
+	)
+	if err := publisher.Connect(ctx); err != nil {
+		t.Fatalf("MQTT 5.0 publisher Connect: %v", err)
+	}
+	defer publisher.Disconnect(context.Background())
+	if err := publisher.Publish(ctx, "mqtt5/basic", 1, false, []byte("hello")); err != nil {
+		t.Fatalf("MQTT 5.0 Publish: %v", err)
+	}
+
+	select {
+	case got := <-received:
+		if got != "mqtt5/basic:hello" {
+			t.Fatalf("received %q, want mqtt5/basic:hello", got)
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for MQTT 5.0 message: %v", ctx.Err())
+	}
+}
+
+func TestMQTT50PersistentSession(t *testing.T) {
+	_, addr := startTestBroker(t)
+	host, port := splitAddr(addr)
+	newClient := func() *MQTTClient {
+		return New(
+			WithHostPort(host, port),
+			WithClientID("mqtt5-persistent"),
+			WithCleanSession(false),
+			WithProtocolVersion(protocol.Version50),
+		)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	first := newClient()
+	if err := first.Connect(ctx); err != nil {
+		t.Fatalf("first MQTT 5.0 Connect: %v", err)
+	}
+	if _, err := first.Subscribe(ctx, []TopicSubscription{{Topic: "mqtt5/persistent", QoS: 1}}); err != nil {
+		t.Fatalf("MQTT 5.0 Subscribe: %v", err)
+	}
+	if err := first.Disconnect(ctx); err != nil {
+		t.Fatalf("first Disconnect: %v", err)
+	}
+
+	second := newClient()
+	if err := second.Connect(ctx); err != nil {
+		t.Fatalf("second MQTT 5.0 Connect: %v", err)
+	}
+	defer second.Disconnect(context.Background())
+	if !second.sessionPresent {
+		t.Fatal("expected broker to resume the MQTT 5.0 persistent session")
 	}
 }
 

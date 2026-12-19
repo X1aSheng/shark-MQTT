@@ -5,6 +5,8 @@ import (
 	"net"
 	"strconv"
 	"time"
+
+	"github.com/X1aSheng/shark-mqtt/protocol"
 )
 
 // Options holds the configuration for an MQTT client.
@@ -16,6 +18,7 @@ type Options struct {
 	Password        string
 	KeepAlive       uint16
 	CleanSession    bool
+	ProtocolVersion protocol.Version
 	TLSConfig       *tls.Config
 	MaxPacketSize   int
 	ConnectTimeout  time.Duration
@@ -73,10 +76,19 @@ func WithKeepAlive(seconds uint16) Option {
 	}
 }
 
-// WithCleanSession sets the clean session flag.
+// WithCleanSession sets the clean session flag (Clean Start for MQTT 5.0).
 func WithCleanSession(clean bool) Option {
 	return func(o *Options) {
 		o.CleanSession = clean
+	}
+}
+
+// WithProtocolVersion selects the MQTT protocol version used by the client.
+// Supported versions are MQTT 3.1, 3.1.1, and 5.0. The default is MQTT 3.1.1.
+// For MQTT 5.0, a non-clean session requests the maximum Session Expiry Interval.
+func WithProtocolVersion(version protocol.Version) Option {
+	return func(o *Options) {
+		o.ProtocolVersion = version
 	}
 }
 
@@ -111,6 +123,7 @@ func defaultOptions() *Options {
 		Password:        "",
 		KeepAlive:       60,
 		CleanSession:    true,
+		ProtocolVersion: protocol.Version311,
 		MaxPacketSize:   256 * 1024,
 		ConnectTimeout:  30 * time.Second,
 		WriteBufferSize: 4096,
