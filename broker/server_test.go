@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,6 +39,75 @@ func TestServerStartStop(t *testing.T) {
 	}
 
 	srv.Stop()
+}
+
+func TestServerStartFailureRollsBackAndAllowsRetry(t *testing.T) {
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+	cfg.WSListenAddr = occupied.Addr().String()
+	srv := NewMQTTServer(cfg)
+	if err := srv.Start(); err == nil {
+		t.Fatal("Start succeeded with an occupied WebSocket address")
+	}
+	if srv.started.Load() {
+		t.Fatal("server remains marked started after failed startup")
+	}
+	if srv.Addr() != nil || len(srv.Addrs()) != 0 || srv.WSAddr() != nil {
+		t.Fatal("failed startup left listener addresses published")
+	}
+
+	cfg.WSListenAddr = ""
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start after correcting configuration failed: %v", err)
+	}
+	srv.Stop()
+}
+
+func TestServerAddressAccessDuringLifecycle(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+	cfg.WSListenAddr = "127.0.0.1:0"
+	srv := NewMQTTServer(cfg)
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	var readers sync.WaitGroup
+	for range 2 {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					_ = srv.Addr()
+					_ = srv.Addrs()
+					_ = srv.WSAddr()
+				}
+			}
+		}()
+	}
+
+	for range 3 {
+		srv.Stop()
+		if err := srv.Start(); err != nil {
+			close(done)
+			readers.Wait()
+			t.Fatalf("Start during repeated lifecycle: %v", err)
+		}
+	}
+	srv.Stop()
+	close(done)
+	readers.Wait()
 }
 
 func TestServerMaxConnections(t *testing.T) {

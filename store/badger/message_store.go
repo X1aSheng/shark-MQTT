@@ -53,18 +53,33 @@ func (s *MessageStore) clientPrefix(clientID string) []byte {
 }
 
 func (s *MessageStore) SaveMessage(ctx context.Context, clientID string, msg *store.StoredMessage) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if msg == nil {
+		return fmt.Errorf("store: cannot save nil message")
+	}
 	serialized, err := json.Marshal(msg)
 	if err != nil {
 		return fmt.Errorf("serialize message: %w", err)
 	}
 	return s.db.Update(func(txn *badger.Txn) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return txn.Set(s.messageKey(clientID, msg.ID), serialized)
 	})
 }
 
 func (s *MessageStore) GetMessage(ctx context.Context, clientID, id string) (*store.StoredMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var msg store.StoredMessage
 	err := s.db.View(func(txn *badger.Txn) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		item, err := txn.Get(s.messageKey(clientID, id))
 		if err != nil {
 			if err == badger.ErrKeyNotFound {
@@ -83,7 +98,13 @@ func (s *MessageStore) GetMessage(ctx context.Context, clientID, id string) (*st
 }
 
 func (s *MessageStore) DeleteMessage(ctx context.Context, clientID, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return s.db.Update(func(txn *badger.Txn) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		err := txn.Delete(s.messageKey(clientID, id))
 		if err == badger.ErrKeyNotFound {
 			return nil
@@ -93,6 +114,9 @@ func (s *MessageStore) DeleteMessage(ctx context.Context, clientID, id string) e
 }
 
 func (s *MessageStore) ListMessages(ctx context.Context, clientID string) ([]*store.StoredMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var messages []*store.StoredMessage
 	err := s.db.View(func(txn *badger.Txn) error {
 		it := txn.NewIterator(badger.DefaultIteratorOptions)
@@ -100,15 +124,19 @@ func (s *MessageStore) ListMessages(ctx context.Context, clientID string) ([]*st
 
 		prefix := s.clientPrefix(clientID)
 		for it.Seek(prefix); it.ValidForPrefix(prefix); it.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			item := it.Item()
 			val, err := item.ValueCopy(nil)
 			if err != nil {
-				continue
+				return fmt.Errorf("read message %q: %w", item.Key(), err)
 			}
 			var msg store.StoredMessage
-			if err := json.Unmarshal(val, &msg); err == nil {
-				messages = append(messages, &msg)
+			if err := json.Unmarshal(val, &msg); err != nil {
+				return fmt.Errorf("deserialize message %q: %w", item.Key(), err)
 			}
+			messages = append(messages, &msg)
 		}
 		return nil
 	})
@@ -116,6 +144,9 @@ func (s *MessageStore) ListMessages(ctx context.Context, clientID string) ([]*st
 }
 
 func (s *MessageStore) ClearMessages(ctx context.Context, clientID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// Collect keys in a read-only View transaction, then delete in an Update.
 	prefix := s.clientPrefix(clientID)
 	var keys [][]byte
@@ -125,6 +156,9 @@ func (s *MessageStore) ClearMessages(ctx context.Context, clientID string) error
 		defer it.Close()
 
 		for it.Seek(prefix); it.ValidForPrefix(prefix); it.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			key := it.Item().KeyCopy(nil)
 			keys = append(keys, key)
 		}
@@ -136,6 +170,9 @@ func (s *MessageStore) ClearMessages(ctx context.Context, clientID string) error
 
 	return s.db.Update(func(txn *badger.Txn) error {
 		for _, key := range keys {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if err := txn.Delete(key); err != nil {
 				return fmt.Errorf("delete message: %w", err)
 			}

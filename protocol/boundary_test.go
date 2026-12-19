@@ -7,6 +7,40 @@ import (
 	"testing"
 )
 
+func TestVariableByteIntegerBoundaries(t *testing.T) {
+	t.Run("reject non-minimal encoding", func(t *testing.T) {
+		_, err := readVarInt(bytes.NewReader([]byte{0x80, 0x00}))
+		if !errors.Is(err, ErrMalformedPacket) {
+			t.Fatalf("readVarInt(non-minimal) error = %v, want ErrMalformedPacket", err)
+		}
+		_, err = readVarIntFromReader(bytes.NewReader([]byte{0x80, 0x00}))
+		if !errors.Is(err, ErrMalformedPacket) {
+			t.Fatalf("readVarIntFromReader(non-minimal) error = %v, want ErrMalformedPacket", err)
+		}
+	})
+
+	t.Run("reject value above MQTT maximum", func(t *testing.T) {
+		var dst bytes.Buffer
+		if err := writeVarInt(&dst, 268435456); err == nil {
+			t.Fatal("writeVarInt accepted a value above 268435455")
+		}
+	})
+
+	t.Run("accept exact MQTT maximum", func(t *testing.T) {
+		var dst bytes.Buffer
+		if err := writeVarInt(&dst, 268435455); err != nil {
+			t.Fatalf("writeVarInt(max) error = %v", err)
+		}
+		got, err := readVarInt(bytes.NewReader(dst.Bytes()))
+		if err != nil {
+			t.Fatalf("readVarInt(max) error = %v", err)
+		}
+		if got != 268435455 {
+			t.Fatalf("readVarInt(max) = %d, want 268435455", got)
+		}
+	})
+}
+
 // --- Malformed packet decoding (truncated/invalid inputs) ---
 
 func TestDecodeRejectsTruncatedPackets(t *testing.T) {

@@ -46,6 +46,12 @@ func (s *RetainedStore) topicKey(topic string) []byte {
 }
 
 func (s *RetainedStore) SaveRetained(ctx context.Context, msg *store.RetainedMessage) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if msg == nil {
+		return fmt.Errorf("store: cannot save nil retained message")
+	}
 	// Per MQTT spec, a retained message with zero-length payload deletes the existing retained message.
 	if len(msg.Payload) == 0 {
 		return s.DeleteRetained(ctx, msg.Topic)
@@ -60,13 +66,22 @@ func (s *RetainedStore) SaveRetained(ctx context.Context, msg *store.RetainedMes
 		return fmt.Errorf("serialize retained: %w", err)
 	}
 	return s.db.Update(func(txn *badger.Txn) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return txn.Set(s.topicKey(msg.Topic), serialized)
 	})
 }
 
 func (s *RetainedStore) GetRetained(ctx context.Context, topic string) (*store.RetainedMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var retained store.RetainedMessage
 	err := s.db.View(func(txn *badger.Txn) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		item, err := txn.Get(s.topicKey(topic))
 		if err != nil {
 			if err == badger.ErrKeyNotFound {
@@ -85,7 +100,13 @@ func (s *RetainedStore) GetRetained(ctx context.Context, topic string) (*store.R
 }
 
 func (s *RetainedStore) DeleteRetained(ctx context.Context, topic string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return s.db.Update(func(txn *badger.Txn) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		err := txn.Delete(s.topicKey(topic))
 		if err == badger.ErrKeyNotFound {
 			return nil
@@ -95,6 +116,9 @@ func (s *RetainedStore) DeleteRetained(ctx context.Context, topic string) error 
 }
 
 func (s *RetainedStore) MatchRetained(ctx context.Context, pattern string) ([]*store.RetainedMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var messages []*store.RetainedMessage
 	err := s.db.View(func(txn *badger.Txn) error {
 		// Values are fetched individually below, so skip the iterator's value
@@ -106,6 +130,9 @@ func (s *RetainedStore) MatchRetained(ctx context.Context, pattern string) ([]*s
 
 		prefix := []byte(s.keyPrefix)
 		for it.Seek(prefix); it.ValidForPrefix(prefix); it.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			item := it.Item()
 			key := string(item.Key())
 			topic := strings.TrimPrefix(key, s.keyPrefix)
@@ -113,12 +140,13 @@ func (s *RetainedStore) MatchRetained(ctx context.Context, pattern string) ([]*s
 			if protocol.MatchTopic(pattern, topic) {
 				val, err := item.ValueCopy(nil)
 				if err != nil {
-					continue
+					return fmt.Errorf("read retained message %q: %w", topic, err)
 				}
 				var msg store.RetainedMessage
-				if err := json.Unmarshal(val, &msg); err == nil {
-					messages = append(messages, &msg)
+				if err := json.Unmarshal(val, &msg); err != nil {
+					return fmt.Errorf("deserialize retained message %q: %w", topic, err)
 				}
+				messages = append(messages, &msg)
 			}
 		}
 		return nil

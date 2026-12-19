@@ -48,10 +48,12 @@ type MQTTServer struct {
 	// "Add called concurrently with Wait" when Add races a Wait that already
 	// observed zero, which is exactly what a WebSocket handshake or a late
 	// accept does during Stop.
+	lifecycleMu sync.Mutex
 	wgMu        sync.Mutex
 	closing     bool
-	mu          sync.Mutex
+	mu          sync.RWMutex
 	conns       map[net.Conn]struct{}
+	wsMu        sync.RWMutex
 	wsEndpoints []*wsEndpoint // WebSocket listeners (plain WS and/or WSS, R5)
 
 	// registry selects the protocol adapter for an accepted connection, and
@@ -144,6 +146,9 @@ func (s *MQTTServer) SetHandler(h ConnectionHandler) {
 
 // Start begins accepting TCP connections.
 func (s *MQTTServer) Start() error {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
 	// Re-arm connection admission for a Stop -> Start cycle; Stop leaves it
 	// closed so a late handshake cannot register against a retired WaitGroup.
 	s.wgMu.Lock()
@@ -153,6 +158,7 @@ func (s *MQTTServer) Start() error {
 		return fmt.Errorf("server already started")
 	}
 	if s.tlsErr != nil {
+		s.started.Store(false)
 		return s.tlsErr
 	}
 
@@ -167,9 +173,13 @@ func (s *MQTTServer) Start() error {
 	// so binding cfg.ListenAddr as well would open a port the caller never asked
 	// for (and would conflict in the common ":0" test setup).
 	addrs := s.cfg.EffectiveListenAddrs()
-	if s.listener != nil {
+	s.mu.RLock()
+	injectedListener := s.listener
+	s.mu.RUnlock()
+	if injectedListener != nil {
 		addrs = nil
 	} else if len(addrs) == 0 {
+		s.started.Store(false)
 		return fmt.Errorf("server: no listen address configured")
 	}
 
@@ -178,17 +188,18 @@ func (s *MQTTServer) Start() error {
 	// leaves no port dangling for the next Start to trip over.
 	rollback := func() {
 		for _, ln := range bound {
-			ln.Close()
+			_ = ln.Close()
 		}
 		bound = nil
+		s.stop()
 	}
 
 	for _, addr := range addrs {
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
 			rollback()
-			if s.listener != nil {
-				s.listener.Close()
+			if injectedListener != nil {
+				_ = injectedListener.Close()
 			}
 			return fmt.Errorf("server: failed to listen on %s: %w", addr, err)
 		}
@@ -198,18 +209,25 @@ func (s *MQTTServer) Start() error {
 		bound = append(bound, ln)
 		s.logr.Info("server listening", "addr", ln.Addr(), "tls", s.cfg.TLSEnabled)
 	}
-	if s.listener != nil {
+	if injectedListener != nil {
 		// Injected via options: the caller owns that socket, so it is the
 		// primary and nothing was bound from cfg above.
-		s.listeners = []net.Listener{s.listener}
+		s.mu.Lock()
+		s.listeners = []net.Listener{injectedListener}
+		s.mu.Unlock()
 	} else {
 		// bound is already in configured order, and its first entry is the
 		// primary. Do NOT prepend s.listener again -- it is bound[0].
+		s.mu.Lock()
 		s.listener = bound[0]
 		s.listeners = bound
+		s.mu.Unlock()
 	}
 
-	for _, ln := range s.listeners {
+	s.mu.RLock()
+	listeners := append([]net.Listener(nil), s.listeners...)
+	s.mu.RUnlock()
+	for _, ln := range listeners {
 		ln := ln
 		if !s.addConnGoroutine() {
 			break
@@ -255,22 +273,36 @@ func (s *MQTTServer) addConnGoroutine() bool {
 }
 
 func (s *MQTTServer) Stop() {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	s.stop()
+}
+
+func (s *MQTTServer) stop() {
 	s.cancel()
 	// Close every bound listener, not just the primary: a multi-port Start may
 	// have left several sockets open, and only the first one is s.listener.
-	for _, ln := range s.listeners {
+	s.mu.RLock()
+	listeners := append([]net.Listener(nil), s.listeners...)
+	listener := s.listener
+	s.mu.RUnlock()
+	for _, ln := range listeners {
 		if ln != nil {
-			ln.Close()
+			_ = ln.Close()
 		}
 	}
-	if s.listener != nil {
-		s.listener.Close()
+	if listener != nil {
+		_ = listener.Close()
 	}
 	// Stop the WebSocket listener(s); their accepted connections are closed
 	// below via s.conns (R5).
-	for _, ep := range s.wsEndpoints {
-		ep.ln.Close()
-		ep.srv.Close()
+	s.wsMu.Lock()
+	endpoints := s.wsEndpoints
+	s.wsEndpoints = nil
+	s.wsMu.Unlock()
+	for _, ep := range endpoints {
+		_ = ep.ln.Close()
+		_ = ep.srv.Close()
 	}
 	// Close connections BEFORE waiting on the WaitGroup: connection
 	// goroutines block in the read loop (bounded by the keep-alive read
@@ -291,8 +323,10 @@ func (s *MQTTServer) Stop() {
 	s.wgMu.Unlock()
 
 	s.wg.Wait()
+	s.mu.Lock()
 	s.listener = nil
 	s.listeners = nil
+	s.mu.Unlock()
 	s.started.Store(false) // allow re-Start after Stop
 
 	if n := s.earlyClose.Load(); n > 0 {
@@ -322,6 +356,8 @@ func (s *MQTTServer) Addrs() []net.Addr {
 // is not listening. It returns only the first of several addresses; prefer
 // Addrs for reporting.
 func (s *MQTTServer) Addr() net.Addr {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.listener != nil {
 		return s.listener.Addr()
 	}
@@ -331,6 +367,8 @@ func (s *MQTTServer) Addr() net.Addr {
 // WSAddr returns the plain WebSocket listener address, or nil when plain WS is
 // disabled (R5).
 func (s *MQTTServer) WSAddr() net.Addr {
+	s.wsMu.RLock()
+	defer s.wsMu.RUnlock()
 	for _, ep := range s.wsEndpoints {
 		if !ep.tls {
 			return ep.ln.Addr()
@@ -342,6 +380,8 @@ func (s *MQTTServer) WSAddr() net.Addr {
 // WSSAddr returns the TLS WebSocket (WSS) listener address, or nil when WSS is
 // disabled (R5).
 func (s *MQTTServer) WSSAddr() net.Addr {
+	s.wsMu.RLock()
+	defer s.wsMu.RUnlock()
 	for _, ep := range s.wsEndpoints {
 		if ep.tls {
 			return ep.ln.Addr()
@@ -592,7 +632,9 @@ func (s *MQTTServer) startWS(addr string, useTLS bool) error {
 		srv: &http.Server{Handler: mux},
 		tls: useTLS,
 	}
+	s.wsMu.Lock()
 	s.wsEndpoints = append(s.wsEndpoints, ep)
+	s.wsMu.Unlock()
 	scheme := "ws"
 	if useTLS {
 		scheme = "wss"

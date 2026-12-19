@@ -1,4 +1,4 @@
-// Package client provides an MQTT 3.1.1/5.0 client implementation.
+// Package client provides an MQTT 3.1, 3.1.1, and 5.0 client implementation.
 package client
 
 import (
@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"os"
 	"sync"
@@ -21,7 +22,7 @@ type TopicSubscription struct {
 	QoS   byte
 }
 
-// MQTTClient is an MQTT 3.1.1/5.0 client.
+// MQTTClient is an MQTT 3.1, 3.1.1, or 5.0 client.
 type MQTTClient struct {
 	mu             sync.Mutex
 	wmu            sync.Mutex // serializes writes to the connection
@@ -65,7 +66,7 @@ func New(opts ...Option) *MQTTClient {
 	}
 	c := &MQTTClient{
 		opts:         o,
-		codec:        protocol.NewCodec(o.MaxPacketSize),
+		codec:        protocol.NewCodecForVersion(o.MaxPacketSize, o.ProtocolVersion),
 		inflight:     make(map[uint16]*inflightEntry),
 		pending:      make(map[uint16]chan protocol.Packet),
 		receivedQoS2: make(map[uint16]struct{}),
@@ -76,6 +77,17 @@ func New(opts ...Option) *MQTTClient {
 
 // Connect establishes connection to broker and performs MQTT handshake.
 func (c *MQTTClient) Connect(ctx context.Context) error {
+	spec, supported := protocol.SpecOf(c.opts.ProtocolVersion)
+	if !supported {
+		return fmt.Errorf("unsupported MQTT protocol version %d", c.opts.ProtocolVersion)
+	}
+	if c.opts.SessionExpiry != nil && !spec.Properties {
+		return fmt.Errorf("Session Expiry Interval requires MQTT 5.0")
+	}
+	if spec.Properties && c.opts.MaxPacketSize > 0 && uint64(c.opts.MaxPacketSize) > math.MaxUint32 {
+		return fmt.Errorf("maximum packet size %d exceeds MQTT 5 maximum %d", c.opts.MaxPacketSize, uint64(math.MaxUint32))
+	}
+
 	c.mu.Lock()
 	if c.connected {
 		c.mu.Unlock()
@@ -86,6 +98,7 @@ func (c *MQTTClient) Connect(ctx context.Context) error {
 		return fmt.Errorf("connect already in progress")
 	}
 	c.connecting = true
+	c.codec.SetOutboundMaxPacketSize(0)
 	c.mu.Unlock()
 	// Always release the in-progress marker, including on error paths.
 	defer func() {
@@ -148,13 +161,27 @@ func (c *MQTTClient) Connect(ctx context.Context) error {
 		FixedHeader: protocol.FixedHeader{
 			PacketType: protocol.PacketTypeConnect,
 		},
-		ProtocolName:    protocol.ProtocolNameMQTT,
-		ProtocolVersion: protocol.Version311,
+		ProtocolName:    spec.Name,
+		ProtocolVersion: c.opts.ProtocolVersion,
 		Flags: protocol.ConnectFlags{
 			CleanSession: c.opts.CleanSession,
 		},
 		KeepAlive: c.opts.KeepAlive,
 		ClientID:  c.opts.ClientID,
+	}
+	if spec.Properties {
+		pkt.Properties = &protocol.Properties{}
+		if c.opts.SessionExpiry != nil {
+			sessionExpiry := *c.opts.SessionExpiry
+			pkt.Properties.SessionExpiryInterval = &sessionExpiry
+		} else if !c.opts.CleanSession {
+			sessionExpiry := uint32(math.MaxUint32)
+			pkt.Properties.SessionExpiryInterval = &sessionExpiry
+		}
+		if c.opts.MaxPacketSize > 0 {
+			maxPacketSize := uint32(c.opts.MaxPacketSize)
+			pkt.Properties.MaximumPacketSize = &maxPacketSize
+		}
 	}
 
 	if c.opts.Username != "" {
@@ -193,10 +220,21 @@ func (c *MQTTClient) Connect(ctx context.Context) error {
 		_ = conn.Close()
 		return fmt.Errorf("set CONNACK deadline: %w", err)
 	}
+	cancelReadDone := make(chan struct{})
+	stopCancelRead := context.AfterFunc(ctx, func() {
+		defer close(cancelReadDone)
+		_ = conn.SetReadDeadline(time.Now())
+	})
 	resp, err := c.codec.Decode(conn)
+	if !stopCancelRead() {
+		<-cancelReadDone
+	}
 	_ = conn.SetReadDeadline(time.Time{})
 	if err != nil {
 		_ = conn.Close()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("read CONNACK: %w", ctxErr)
+		}
 		return fmt.Errorf("read CONNACK: %w", err)
 	}
 
@@ -209,6 +247,13 @@ func (c *MQTTClient) Connect(ctx context.Context) error {
 	if connack.ReasonCode != protocol.ConnAckAccepted {
 		_ = conn.Close()
 		return fmt.Errorf("connection rejected: reason code 0x%02x", connack.ReasonCode)
+	}
+	if connack.Properties != nil && connack.Properties.MaximumPacketSize != nil {
+		maxPacketSize := uint64(*connack.Properties.MaximumPacketSize)
+		if maxPacketSize > uint64(math.MaxInt) {
+			maxPacketSize = uint64(math.MaxInt)
+		}
+		c.codec.SetOutboundMaxPacketSize(int(maxPacketSize))
 	}
 
 	c.mu.Lock()
@@ -317,10 +362,9 @@ func (c *MQTTClient) Publish(ctx context.Context, topic string, qos byte, retain
 			// handlePubRec/dropRejectedDelivery: a PUBREC that declines the
 			// delivery ends the QoS 2 exchange right there -- no PUBREL may
 			// follow it ([MQTT-4.3.3-4], [MQTT-4.4.0-2]). Today the client
-			// only ever negotiates 3.1.1 (Connect pins protocol.Version311)
-			// and a 3.1.1 codec rejects any PUBREC longer than two bytes, so
-			// this is unreachable on the wire until the client learns MQTT
-			// 5.0 -- the same defensive status as the PUBACK guard above.
+			// can negotiate 3.1.1 or 5.0; the guard is active for MQTT 5.0 and
+			// remains unreachable for a 3.1.1 codec, which rejects any PUBREC
+			// longer than its two-byte form.
 			if r.ReasonCode >= protocol.ReasonCodeFailureBase {
 				return fmt.Errorf("PUBREC rejected: reason code 0x%02x", r.ReasonCode)
 			}

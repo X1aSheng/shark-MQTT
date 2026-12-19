@@ -45,18 +45,30 @@ func (s *SessionStore) sessionKey(clientID string) []byte {
 }
 
 func (s *SessionStore) SaveSession(ctx context.Context, clientID string, data *store.SessionData) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	serialized, err := json.Marshal(data)
 	if err != nil {
 		return fmt.Errorf("serialize session: %w", err)
 	}
 	return s.db.Update(func(txn *badger.Txn) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return txn.Set(s.sessionKey(clientID), serialized)
 	})
 }
 
 func (s *SessionStore) GetSession(ctx context.Context, clientID string) (*store.SessionData, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var data store.SessionData
 	err := s.db.View(func(txn *badger.Txn) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		item, err := txn.Get(s.sessionKey(clientID))
 		if err != nil {
 			if err == badger.ErrKeyNotFound {
@@ -75,7 +87,13 @@ func (s *SessionStore) GetSession(ctx context.Context, clientID string) (*store.
 }
 
 func (s *SessionStore) DeleteSession(ctx context.Context, clientID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return s.db.Update(func(txn *badger.Txn) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		err := txn.Delete(s.sessionKey(clientID))
 		if err == badger.ErrKeyNotFound {
 			return nil
@@ -85,6 +103,9 @@ func (s *SessionStore) DeleteSession(ctx context.Context, clientID string) error
 }
 
 func (s *SessionStore) ListSessions(ctx context.Context) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var clientIDs []string
 	err := s.db.View(func(txn *badger.Txn) error {
 		it := txn.NewIterator(badger.DefaultIteratorOptions)
@@ -92,6 +113,9 @@ func (s *SessionStore) ListSessions(ctx context.Context) ([]string, error) {
 
 		prefix := []byte(s.keyPrefix)
 		for it.Seek(prefix); it.ValidForPrefix(prefix); it.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			item := it.Item()
 			key := string(item.Key())
 			clientID := strings.TrimPrefix(key, s.keyPrefix)
@@ -103,7 +127,13 @@ func (s *SessionStore) ListSessions(ctx context.Context) ([]string, error) {
 }
 
 func (s *SessionStore) IsSessionExists(ctx context.Context, clientID string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	err := s.db.View(func(txn *badger.Txn) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		_, err := txn.Get(s.sessionKey(clientID))
 		return err
 	})
@@ -118,5 +148,5 @@ func (s *SessionStore) IsSessionExists(ctx context.Context, clientID string) (bo
 
 // RefreshSession is a no-op for the BadgerDB backend, which has no per-key TTLs.
 func (s *SessionStore) RefreshSession(ctx context.Context, clientID string, ttl time.Duration) error {
-	return nil
+	return ctx.Err()
 }

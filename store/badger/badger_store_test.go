@@ -5,12 +5,65 @@ package badger
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"testing"
 
 	"github.com/X1aSheng/shark-mqtt/store"
 	"github.com/dgraph-io/badger/v4"
 )
+
+func TestBadgerStoresHonorCanceledContext(t *testing.T) {
+	db := setupBadger(t)
+	ss := NewSessionStore(SessionStoreConfig{DB: db})
+	ms := NewMessageStore(MessageStoreConfig{DB: db})
+	rs := NewRetainedStore(RetainedStoreConfig{DB: db})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := ss.SaveSession(ctx, "c1", &store.SessionData{ClientID: "c1"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SaveSession error = %v, want context.Canceled", err)
+	}
+	if _, err := ss.ListSessions(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ListSessions error = %v, want context.Canceled", err)
+	}
+	if err := ss.RefreshSession(ctx, "c1", 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RefreshSession error = %v, want context.Canceled", err)
+	}
+	if err := ms.SaveMessage(ctx, "c1", &store.StoredMessage{ID: "m1"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SaveMessage error = %v, want context.Canceled", err)
+	}
+	if _, err := ms.ListMessages(ctx, "c1"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ListMessages error = %v, want context.Canceled", err)
+	}
+	if err := rs.SaveRetained(ctx, &store.RetainedMessage{Topic: "t", Payload: []byte("x")}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SaveRetained error = %v, want context.Canceled", err)
+	}
+	if _, err := rs.MatchRetained(ctx, "#"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("MatchRetained error = %v, want context.Canceled", err)
+	}
+}
+
+func TestBadgerListMethodsReportCorruptRecords(t *testing.T) {
+	db := setupBadger(t)
+	ms := NewMessageStore(MessageStoreConfig{DB: db})
+	rs := NewRetainedStore(RetainedStoreConfig{DB: db})
+	if err := db.Update(func(txn *badger.Txn) error {
+		if err := txn.Set(ms.messageKey("c1", "bad"), []byte("{")); err != nil {
+			return err
+		}
+		return txn.Set(rs.topicKey("a/b"), []byte("{"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ms.ListMessages(context.Background(), "c1"); err == nil {
+		t.Fatal("ListMessages silently ignored a corrupt record")
+	}
+	if _, err := rs.MatchRetained(context.Background(), "a/#"); err == nil {
+		t.Fatal("MatchRetained silently ignored a corrupt record")
+	}
+}
 
 func setupBadger(t *testing.T) *badger.DB {
 	t.Helper()

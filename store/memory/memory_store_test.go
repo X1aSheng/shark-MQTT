@@ -2,12 +2,65 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/X1aSheng/shark-mqtt/store"
 )
+
+func TestMemoryStoresRespectContextAndRejectNilRecords(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	sessions := NewSessionStore()
+	if err := sessions.SaveSession(canceled, "c1", &store.SessionData{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SaveSession with canceled context error = %v, want context.Canceled", err)
+	}
+
+	messages := NewMessageStore()
+	if err := messages.SaveMessage(context.Background(), "c1", nil); err == nil {
+		t.Fatal("SaveMessage(nil) accepted a nil record")
+	}
+	if _, err := messages.ListMessages(canceled, "c1"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ListMessages with canceled context error = %v, want context.Canceled", err)
+	}
+
+	retained := NewRetainedStore()
+	if err := retained.SaveRetained(context.Background(), nil); err == nil {
+		t.Fatal("SaveRetained(nil) accepted a nil record")
+	}
+}
+
+func TestSessionStoreCopiesSubscriptionIdentifiers(t *testing.T) {
+	ctx := context.Background()
+	s := NewSessionStore()
+	id := uint32(42)
+	if err := s.SaveSession(ctx, "c1", &store.SessionData{
+		Subscriptions: []store.Subscription{{Topic: "a/b", SubscriptionIdentifier: &id}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	id = 99
+	got, err := s.GetSession(ctx, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Subscriptions[0].SubscriptionIdentifier == nil || *got.Subscriptions[0].SubscriptionIdentifier != 42 {
+		t.Fatalf("stored subscription identifier changed: got %v, want 42", got.Subscriptions[0].SubscriptionIdentifier)
+	}
+
+	*got.Subscriptions[0].SubscriptionIdentifier = 7
+	gotAgain, err := s.GetSession(ctx, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *gotAgain.Subscriptions[0].SubscriptionIdentifier != 42 {
+		t.Fatalf("GetSession result aliases stored subscription: got %d, want 42", *gotAgain.Subscriptions[0].SubscriptionIdentifier)
+	}
+}
 
 func TestSessionStore_SaveAndGet(t *testing.T) {
 	ctx := context.Background()

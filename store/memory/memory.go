@@ -3,6 +3,7 @@ package memory
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,9 @@ func NewSessionStore() store.SessionStore {
 // list in one place is also what stops the next added field from being copied
 // by SaveSession and forgotten by GetSession.
 func copyInflightMessage(v *store.InflightMessage) *store.InflightMessage {
+	if v == nil {
+		return nil
+	}
 	msgCopy := *v
 	if v.Payload != nil {
 		msgCopy.Payload = make([]byte, len(v.Payload))
@@ -93,7 +97,25 @@ func copyInflightMap(m map[uint16]*store.InflightMessage) map[uint16]*store.Infl
 	return out
 }
 
+func copySubscriptions(values []store.Subscription) []store.Subscription {
+	if values == nil {
+		return nil
+	}
+	out := make([]store.Subscription, len(values))
+	copy(out, values)
+	for i := range out {
+		if values[i].SubscriptionIdentifier != nil {
+			id := *values[i].SubscriptionIdentifier
+			out[i].SubscriptionIdentifier = &id
+		}
+	}
+	return out
+}
+
 func (s *sessionStore) SaveSession(ctx context.Context, clientID string, data *store.SessionData) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if data == nil {
@@ -106,15 +128,15 @@ func (s *sessionStore) SaveSession(ctx context.Context, clientID string, data *s
 	copied := *data
 	copied.Inflight = copyInflightMap(data.Inflight)
 	copied.InboundQoS2 = copyInflightMap(data.InboundQoS2)
-	if data.Subscriptions != nil {
-		copied.Subscriptions = make([]store.Subscription, len(data.Subscriptions))
-		copy(copied.Subscriptions, data.Subscriptions)
-	}
+	copied.Subscriptions = copySubscriptions(data.Subscriptions)
 	s.sessions[clientID] = &copied
 	return nil
 }
 
 func (s *sessionStore) GetSession(ctx context.Context, clientID string) (*store.SessionData, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	data, ok := s.sessions[clientID]
@@ -125,14 +147,14 @@ func (s *sessionStore) GetSession(ctx context.Context, clientID string) (*store.
 	copied := *data
 	copied.Inflight = copyInflightMap(data.Inflight)
 	copied.InboundQoS2 = copyInflightMap(data.InboundQoS2)
-	if data.Subscriptions != nil {
-		copied.Subscriptions = make([]store.Subscription, len(data.Subscriptions))
-		copy(copied.Subscriptions, data.Subscriptions)
-	}
+	copied.Subscriptions = copySubscriptions(data.Subscriptions)
 	return &copied, nil
 }
 
 func (s *sessionStore) DeleteSession(ctx context.Context, clientID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.sessions, clientID)
@@ -140,6 +162,9 @@ func (s *sessionStore) DeleteSession(ctx context.Context, clientID string) error
 }
 
 func (s *sessionStore) ListSessions(ctx context.Context) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	ids := make([]string, 0, len(s.sessions))
@@ -150,6 +175,9 @@ func (s *sessionStore) ListSessions(ctx context.Context) ([]string, error) {
 }
 
 func (s *sessionStore) IsSessionExists(ctx context.Context, clientID string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	_, ok := s.sessions[clientID]
@@ -158,7 +186,7 @@ func (s *sessionStore) IsSessionExists(ctx context.Context, clientID string) (bo
 
 // RefreshSession is a no-op for the in-memory backend, which has no TTLs.
 func (s *sessionStore) RefreshSession(ctx context.Context, clientID string, ttl time.Duration) error {
-	return nil
+	return ctx.Err()
 }
 
 // messageStore implements store.MessageStore using in-memory maps.
@@ -175,6 +203,12 @@ func NewMessageStore() store.MessageStore {
 }
 
 func (m *messageStore) SaveMessage(ctx context.Context, clientID string, msg *store.StoredMessage) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if msg == nil {
+		return fmt.Errorf("memory: cannot save a nil message")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.messages[clientID]; !ok {
@@ -190,6 +224,9 @@ func (m *messageStore) SaveMessage(ctx context.Context, clientID string, msg *st
 }
 
 func (m *messageStore) GetMessage(ctx context.Context, clientID, id string) (*store.StoredMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if msgs, ok := m.messages[clientID]; ok {
@@ -206,6 +243,9 @@ func (m *messageStore) GetMessage(ctx context.Context, clientID, id string) (*st
 }
 
 func (m *messageStore) DeleteMessage(ctx context.Context, clientID, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if msgs, ok := m.messages[clientID]; ok {
@@ -215,6 +255,9 @@ func (m *messageStore) DeleteMessage(ctx context.Context, clientID, id string) e
 }
 
 func (m *messageStore) ListMessages(ctx context.Context, clientID string) ([]*store.StoredMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	msgs, ok := m.messages[clientID]
@@ -234,6 +277,9 @@ func (m *messageStore) ListMessages(ctx context.Context, clientID string) ([]*st
 }
 
 func (m *messageStore) ClearMessages(ctx context.Context, clientID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.messages, clientID)
@@ -264,6 +310,12 @@ func NewRetainedStore() store.RetainedStore {
 }
 
 func (r *retainedStore) SaveRetained(ctx context.Context, msg *store.RetainedMessage) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if msg == nil {
+		return fmt.Errorf("memory: cannot save a nil retained message")
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	// [MQTT-3.3.1-7] / [MQTT-3.3.1-8]: a zero-length payload deletes the
@@ -318,6 +370,9 @@ func (n *retainedTrie) remove(parts []string, depth int) bool {
 }
 
 func (r *retainedStore) GetRetained(ctx context.Context, topic string) (*store.RetainedMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	msg, ok := r.messages[topic]
@@ -328,6 +383,9 @@ func (r *retainedStore) GetRetained(ctx context.Context, topic string) (*store.R
 }
 
 func (r *retainedStore) DeleteRetained(ctx context.Context, topic string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.messages, topic)
@@ -336,6 +394,9 @@ func (r *retainedStore) DeleteRetained(ctx context.Context, topic string) error 
 }
 
 func (r *retainedStore) MatchRetained(ctx context.Context, pattern string) ([]*store.RetainedMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
