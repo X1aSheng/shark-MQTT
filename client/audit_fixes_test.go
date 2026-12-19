@@ -8,6 +8,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"testing"
@@ -58,6 +59,51 @@ func TestConnectConnAckTimeout(t *testing.T) {
 		t.Fatalf("Connect did not honor the CONNACK deadline: %v", elapsed)
 	}
 	<-acceptDone
+}
+
+func TestConnectContextCancellationWhileWaitingForConnAck(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		accepted <- conn
+	}()
+
+	host, port, err := splitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := New(WithHostPort(host, port), WithConnectTimeout(10*time.Second))
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() { result <- c.Connect(ctx) }()
+
+	var serverConn net.Conn
+	select {
+	case serverConn = <-accepted:
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("client did not connect")
+	}
+	defer serverConn.Close()
+
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Connect error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Connect did not return promptly after context cancellation")
+	}
 }
 
 // TestAckOnGenDropsStaleGeneration verifies an ACK produced by an old

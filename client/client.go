@@ -193,10 +193,21 @@ func (c *MQTTClient) Connect(ctx context.Context) error {
 		_ = conn.Close()
 		return fmt.Errorf("set CONNACK deadline: %w", err)
 	}
+	cancelReadDone := make(chan struct{})
+	stopCancelRead := context.AfterFunc(ctx, func() {
+		defer close(cancelReadDone)
+		_ = conn.SetReadDeadline(time.Now())
+	})
 	resp, err := c.codec.Decode(conn)
+	if !stopCancelRead() {
+		<-cancelReadDone
+	}
 	_ = conn.SetReadDeadline(time.Time{})
 	if err != nil {
 		_ = conn.Close()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("read CONNACK: %w", ctxErr)
+		}
 		return fmt.Errorf("read CONNACK: %w", err)
 	}
 
