@@ -248,6 +248,29 @@ func TestFileAuth_LoadFile(t *testing.T) {
 	}
 }
 
+func TestFileAuth_InvalidReloadKeepsPreviousCredentials(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "auth.yaml")
+	valid := "users:\n  - username: operator\n    password: old-secret\n"
+	if err := os.WriteFile(path, []byte(valid), 0600); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := NewFileAuth(path)
+	if err != nil {
+		t.Fatalf("NewFileAuth: %v", err)
+	}
+
+	invalid := "users:\n  - username: duplicate\n    password: one\n  - username: duplicate\n    password: two\n"
+	if err := os.WriteFile(path, []byte(invalid), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := auth.LoadFile(path); err == nil {
+		t.Fatal("LoadFile accepted duplicate usernames")
+	}
+	if err := auth.Authenticate(context.Background(), "client", "operator", "old-secret"); err != nil {
+		t.Errorf("previous credentials lost after failed reload: %v", err)
+	}
+}
+
 func TestStaticAuthAuthenticate(t *testing.T) {
 	a := NewStaticAuth()
 	a.AddCredentials("admin", "secret")

@@ -113,8 +113,10 @@ Guarantees, all covered by tests:
 - **Isolation.** A subscriber that errors or panics is reported; the others
   still receive the event.
 - **Bounded.** A subscriber that ignores its context is abandoned at the
-  timeout (default 5s). The publish path loses at most one timeout window, and
-  never waits indefinitely.
+  timeout (default 5s). At most 256 abandoned subscriber executions can remain
+  alive; once saturated, further deliveries fail immediately and are counted
+  as dropped until a subscriber returns. The publish path never waits
+  indefinitely or creates unbounded goroutines.
 - **Observable.** `bus.Dropped()` and `bus.Dispatched()` expose delivery
   counts, so a saturated plugin shows up as a metric rather than as missing data.
 - **Errors name the culprit.** The error reads `subscriber <name>: ...`.

@@ -142,6 +142,46 @@ func TestBus_SlowSubscriberIsBounded(t *testing.T) {
 	}
 }
 
+func TestBus_BoundsAbandonedSubscriberGoroutines(t *testing.T) {
+	b := NewBus()
+	b.SetTimeout(time.Millisecond)
+	release := make(chan struct{})
+	sub := SubscriberFunc{
+		SubscriberName: "ignores-context",
+		Fn: func(context.Context, EventData) error {
+			<-release
+			return nil
+		},
+	}
+	b.Subscribe(EventMessagePublished, sub)
+
+	for i := 0; i < maxConcurrentHooks; i++ {
+		if err := b.Publish(context.Background(), EventMessagePublished, EventData{}); err == nil {
+			t.Fatalf("Publish %d = nil, want timeout", i)
+		}
+	}
+	start := time.Now()
+	err := b.Publish(context.Background(), EventMessagePublished, EventData{})
+	if err == nil || !strings.Contains(err.Error(), "execution limit") {
+		t.Fatalf("saturated Publish error = %v, want execution-limit error", err)
+	}
+	if time.Since(start) > 50*time.Millisecond {
+		t.Errorf("saturated Publish took %v; it should fail immediately", time.Since(start))
+	}
+
+	close(release)
+	deadline := time.Now().Add(time.Second)
+	for len(b.execSlots) != 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if len(b.execSlots) != 0 {
+		t.Fatalf("subscriber slots still occupied: %d", len(b.execSlots))
+	}
+	if err := b.Publish(context.Background(), EventMessagePublished, EventData{}); err != nil {
+		t.Errorf("Publish after subscriber recovery = %v, want nil", err)
+	}
+}
+
 // TestBus_Unsubscribe stops delivery.
 func TestBus_Unsubscribe(t *testing.T) {
 	b := NewBus()

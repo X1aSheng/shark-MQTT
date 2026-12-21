@@ -499,7 +499,11 @@ func Run(ctx context.Context, opts ...Option) error {
 func (b *Broker) registerManagementRoutes(mux *http.ServeMux) {
 	authed := func(h func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if !b.managementAuthorized(r) {
+			authorized := b.managementAuthorized(r)
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				authorized = b.managementHeaderAuthorized(r)
+			}
+			if !authorized {
 				// 401 without a body detail: do not confirm which token is wrong.
 				w.Header().Set("WWW-Authenticate", `Bearer realm="shark-mqtt"`)
 				writeJSONError(w, http.StatusUnauthorized, "unauthorized")
@@ -662,6 +666,18 @@ func (b *Broker) managementAuthorized(r *http.Request) bool {
 		got = q
 	}
 	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
+func (b *Broker) managementHeaderAuthorized(r *http.Request) bool {
+	want := b.cfg.ManagementToken
+	if want == "" {
+		return true
+	}
+	auth := r.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, "Bearer ") {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(strings.TrimPrefix(auth, "Bearer ")), []byte(want)) == 1
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

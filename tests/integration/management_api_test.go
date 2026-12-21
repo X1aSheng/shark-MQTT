@@ -66,7 +66,7 @@ func mgmtGet(t *testing.T, base, path, token string) (int, []byte) {
 func subscribeClient(t *testing.T, b *api.Broker, clientID, filter string, qos uint8) net.Conn {
 	t.Helper()
 	conn := dialTestBroker(t, b)
-	codec := protocol.NewCodec(0)
+	codec := protocol.NewCodecForVersion(0, protocol.Version50)
 	connectSubscriber(t, conn, codec, clientID)
 
 	conn.SetDeadline(time.Now().Add(2 * time.Second))
@@ -319,22 +319,50 @@ func TestManagement_DisconnectClient(t *testing.T) {
 }
 
 func TestManagement_PublishAndDeleteRetained(t *testing.T) {
-	_, base := mgmtBroker(t, "")
+	brk, base := mgmtBroker(t, "publish-token")
+	conn := subscribeClient(t, brk, "mgmt-pub-sub", "devices/room1/temp", 2)
+	defer conn.Close()
+
+	code, _ := mgmtWrite(t, base, http.MethodPost, "/publish?token=publish-token",
+		"", `{"topic":"devices/room1/temp","payload":"NDIuNQ==","qos":2,"retain":true}`)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("query-token POST /publish = %d, want 401", code)
+	}
 
 	code, body := mgmtWrite(t, base, http.MethodPost, "/publish",
-		"", `{"topic":"devices/room1/temp","payload":"NDIuNQ==","qos":1,"retain":true}`)
+		"", `{"topic":"devices/room1/temp","payload":"NDIuNQ==","qos":2,"retain":true}`)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated POST /publish = %d, want 401", code)
+	}
+
+	code, body = mgmtWrite(t, base, http.MethodPost, "/publish",
+		"publish-token", `{"topic":"devices/room1/temp","payload":"NDIuNQ==","qos":2,"retain":true}`)
 	if code != http.StatusAccepted {
 		t.Fatalf("POST /publish = %d: %s", code, body)
 	}
+	codec := protocol.NewCodecForVersion(0, protocol.Version50)
+	conn.SetDeadline(time.Now().Add(2 * time.Second))
+	packet, err := codec.Decode(conn)
+	if err != nil {
+		t.Fatalf("decode published message: %v", err)
+	}
+	published, ok := packet.(*protocol.PublishPacket)
+	if !ok {
+		t.Fatalf("packet = %T, want PUBLISH", packet)
+	}
+	if published.FixedHeader.QoS != 2 || published.PacketID == 0 || string(published.Payload) != "42.5" {
+		t.Errorf("publish = %+v payload=%q, want QoS 2 payload 42.5", published.FixedHeader, published.Payload)
+	}
+	conn.SetDeadline(time.Time{})
 
 	code, body = mgmtWrite(t, base, http.MethodDelete,
-		"/retained/devices/room1/temp", "", "")
+		"/retained/devices/room1/temp", "publish-token", "")
 	if code != http.StatusOK {
 		t.Fatalf("DELETE retained = %d: %s", code, body)
 	}
 
 	code, _ = mgmtWrite(t, base, http.MethodDelete,
-		"/retained/devices/room1/temp", "", "")
+		"/retained/devices/room1/temp", "publish-token", "")
 	if code != http.StatusNotFound {
 		t.Errorf("second retained delete = %d, want 404", code)
 	}

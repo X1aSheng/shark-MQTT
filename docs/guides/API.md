@@ -181,8 +181,10 @@ metrics_addr: "127.0.0.1:19090"
 | `DELETE /retained/{topic}` | Delete an exact retained topic |
 
 Authenticate with `Authorization: Bearer <token>` or `?token=<token>`
-(constant-time comparison). GET/HEAD endpoints reject mutation methods with
-`405`; mutation endpoints require the same bearer/query token.
+(constant-time comparison) for read-only GET/HEAD requests. Mutation endpoints
+require `Authorization: Bearer <token>` in the header; query-string tokens are
+rejected for writes to avoid leaking credentials into access logs. Read routes
+reject mutation methods with `405`.
 
 The diagnostic publish body is:
 

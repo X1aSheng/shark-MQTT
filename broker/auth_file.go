@@ -71,18 +71,18 @@ func (f *FileAuth) LoadFile(filePath string) error {
 		}
 	}
 
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.users = authFile.Users
-	f.userIndex = make(map[string]int, len(authFile.Users))
+	userIndex := make(map[string]int, len(authFile.Users))
 	for i, u := range authFile.Users {
-		if _, exists := f.userIndex[u.Username]; exists {
+		if _, exists := userIndex[u.Username]; exists {
 			return fmt.Errorf("duplicate username %q in auth file", u.Username)
 		}
-		f.userIndex[u.Username] = i
+		userIndex[u.Username] = i
 	}
 
+	f.mu.Lock()
+	f.users = authFile.Users
+	f.userIndex = userIndex
+	f.mu.Unlock()
 	return nil
 }
 

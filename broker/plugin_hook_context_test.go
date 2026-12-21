@@ -162,3 +162,38 @@ func TestBroker_OnMessageFiresForNonPublishPacketsWithEmptyMessageFields(t *test
 		t.Errorf("non-PUBLISH packet carried message fields: %+v", got)
 	}
 }
+
+func TestBroker_AdminPublishDispatchesMessageHooksAndEvents(t *testing.T) {
+	b, cap := brokerWithCapturingPlugin(t)
+	mgr := b.pluginMgr
+	events := make(chan plugin.EventData, 1)
+	mgr.Bus().Subscribe(plugin.EventMessagePublished, plugin.SubscriberFunc{
+		SubscriberName: "capture",
+		Fn: func(_ context.Context, data plugin.EventData) error {
+			events <- data
+			return nil
+		},
+	})
+
+	if err := b.Publish(context.Background(), "admin/publish", []byte("payload"), 2, true); err != nil {
+		t.Fatalf("admin publish: %v", err)
+	}
+
+	hooks := cap.snapshots(plugin.OnMessage)
+	if len(hooks) != 1 {
+		t.Fatalf("OnMessage dispatched %d times, want 1", len(hooks))
+	}
+	if got := hooks[0]; got.Topic != "admin/publish" || string(got.Payload) != "payload" || got.QoS != 2 || !got.Retain {
+		t.Errorf("OnMessage context = %+v, want admin publish fields", got)
+	}
+
+	select {
+	case got := <-events:
+		if got.Event != plugin.EventMessagePublished || got.Topic != "admin/publish" ||
+			string(got.Payload) != "payload" || got.QoS != 2 || !got.Retain {
+			t.Errorf("published event = %+v, want admin publish fields", got)
+		}
+	default:
+		t.Fatal("management publish did not dispatch EventMessagePublished")
+	}
+}

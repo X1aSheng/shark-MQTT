@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/X1aSheng/shark-mqtt/plugin"
 	"github.com/X1aSheng/shark-mqtt/protocol"
 	"github.com/X1aSheng/shark-mqtt/store"
 )
@@ -150,6 +152,9 @@ func (b *Broker) Publish(ctx context.Context, topic string, payload []byte, qos 
 		return fmt.Errorf("invalid publish qos %d", qos)
 	}
 
+	if strings.HasPrefix(topic, "$SYS/") || topic == "$SYS" {
+		return fmt.Errorf("management publish to system topic %q is not allowed", topic)
+	}
 	pkt := &protocol.PublishPacket{
 		FixedHeader: protocol.FixedHeader{
 			PacketType: protocol.PacketTypePublish,
@@ -159,7 +164,27 @@ func (b *Broker) Publish(ctx context.Context, topic string, payload []byte, qos 
 		Topic:   topic,
 		Payload: append([]byte(nil), payload...),
 	}
-	b.handlePublish(ctx, "", nil, pkt)
+	if b.pluginMgr != nil {
+		b.publishEvent(ctx, plugin.EventMessagePublished, plugin.EventData{
+			Topic:   topic,
+			Payload: pkt.Payload,
+			QoS:     qos,
+			Retain:  retain,
+		}, plugin.OnMessage, &plugin.Context{
+			Topic:   topic,
+			Payload: pkt.Payload,
+			QoS:     qos,
+			Retain:  retain,
+		})
+	}
+	b.metrics.IncMessagesPublished(qos)
+	if retain {
+		b.handleRetainedMessage(ctx, pkt)
+	}
+	for _, sub := range b.topics.Match(topic) {
+		b.deliverToClient(ctx, sub.ClientID, "", pkt)
+	}
+	b.routeSharedPublish(ctx, "", pkt)
 	return nil
 }
 
