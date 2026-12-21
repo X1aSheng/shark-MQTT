@@ -259,25 +259,84 @@ func TestManagement_TokenRequired(t *testing.T) {
 	}
 }
 
-// TestManagement_RejectsNonGET proves the endpoints are read-only in practice,
-// not merely by documentation.
-func TestManagement_RejectsNonGET(t *testing.T) {
+// TestManagement_RejectsUnsupportedMethods proves ordinary read routes do not
+// accidentally accept mutations.
+func TestManagement_RejectsUnsupportedMethods(t *testing.T) {
 	_, base := mgmtBroker(t, "")
-	req, err := http.NewRequest(http.MethodDelete, base+"/clients/mgmt-x", nil)
+	req, err := http.NewRequest(http.MethodPost, base+"/clients/mgmt-x", nil)
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
 	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}}
 	resp, err := client.Do(req)
 	if err != nil {
-		t.Fatalf("DELETE: %v", err)
+		t.Fatalf("POST: %v", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusMethodNotAllowed {
-		t.Errorf("DELETE /clients/x = %d, want 405", resp.StatusCode)
+		t.Errorf("POST /clients/x = %d, want 405", resp.StatusCode)
 	}
 	if allow := resp.Header.Get("Allow"); !strings.Contains(allow, "GET") {
 		t.Errorf("Allow header = %q, want it to mention GET", allow)
+	}
+}
+
+func mgmtWrite(t *testing.T, base, method, path, token, body string) (int, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(method, base+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, data
+}
+
+func TestManagement_DisconnectClient(t *testing.T) {
+	brk, base := mgmtBroker(t, "mgmt-write")
+	subscribeClient(t, brk, "mgmt-kick", "kick/topic", 1)
+	waitForConnCount(t, brk, 1)
+
+	code, body := mgmtWrite(t, base, http.MethodDelete, "/clients/mgmt-kick", "mgmt-write", "")
+	if code != http.StatusOK {
+		t.Fatalf("DELETE /clients/mgmt-kick = %d: %s", code, body)
+	}
+	waitForConnCount(t, brk, 0)
+
+	code, _ = mgmtWrite(t, base, http.MethodDelete, "/clients/mgmt-kick", "mgmt-write", "")
+	if code != http.StatusNotFound {
+		t.Errorf("second disconnect = %d, want 404", code)
+	}
+}
+
+func TestManagement_PublishAndDeleteRetained(t *testing.T) {
+	_, base := mgmtBroker(t, "")
+
+	code, body := mgmtWrite(t, base, http.MethodPost, "/publish",
+		"", `{"topic":"devices/room1/temp","payload":"NDIuNQ==","qos":1,"retain":true}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("POST /publish = %d: %s", code, body)
+	}
+
+	code, body = mgmtWrite(t, base, http.MethodDelete,
+		"/retained/devices/room1/temp", "", "")
+	if code != http.StatusOK {
+		t.Fatalf("DELETE retained = %d: %s", code, body)
+	}
+
+	code, _ = mgmtWrite(t, base, http.MethodDelete,
+		"/retained/devices/room1/temp", "", "")
+	if code != http.StatusNotFound {
+		t.Errorf("second retained delete = %d, want 404", code)
 	}
 }
 

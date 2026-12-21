@@ -454,6 +454,10 @@ type Core interface {
 	// DisconnectAllClients does the same for every connected client and
 	// returns how many were closed.
 	DisconnectAllClients() int
+	// Publish delivers an operator-authored PUBLISH through normal broker routing.
+	Publish(ctx context.Context, topic string, payload []byte, qos uint8, retain bool) error
+	// DeleteRetained removes an exact retained topic and reports whether it existed.
+	DeleteRetained(ctx context.Context, topic string) (bool, error)
 }
 
 // Core returns a narrow, read-only handle on the broker core for advanced use
@@ -495,11 +499,6 @@ func Run(ctx context.Context, opts ...Option) error {
 func (b *Broker) registerManagementRoutes(mux *http.ServeMux) {
 	authed := func(h func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodGet && r.Method != http.MethodHead {
-				w.Header().Set("Allow", "GET, HEAD")
-				writeJSONError(w, http.StatusMethodNotAllowed, "only GET is supported")
-				return
-			}
 			if !b.managementAuthorized(r) {
 				// 401 without a body detail: do not confirm which token is wrong.
 				w.Header().Set("WWW-Authenticate", `Bearer realm="shark-mqtt"`)
@@ -511,6 +510,11 @@ func (b *Broker) registerManagementRoutes(mux *http.ServeMux) {
 	}
 
 	mux.HandleFunc("/clients", authed(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			writeJSONError(w, http.StatusMethodNotAllowed, "only GET or HEAD is supported")
+			return
+		}
 		clients := b.broker.Clients()
 		if clients == nil {
 			clients = []broker.ClientInfo{}
@@ -533,6 +537,11 @@ func (b *Broker) registerManagementRoutes(mux *http.ServeMux) {
 
 	// Go 1.22+ pattern matching: /clients/{id} without a manual mux walk.
 	mux.HandleFunc("/clients/{id}", authed(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			writeJSONError(w, http.StatusMethodNotAllowed, "only GET or HEAD is supported")
+			return
+		}
 		id := r.PathValue("id")
 		// A ClientID may legitimately contain characters that need escaping;
 		// unescape so the lookup sees the same string the client registered.
@@ -548,6 +557,11 @@ func (b *Broker) registerManagementRoutes(mux *http.ServeMux) {
 	}))
 
 	mux.HandleFunc("/topics", authed(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			writeJSONError(w, http.StatusMethodNotAllowed, "only GET or HEAD is supported")
+			return
+		}
 		stats := b.broker.TopicStats()
 		if stats == nil {
 			stats = []broker.TopicFilterStat{}
@@ -567,6 +581,69 @@ func (b *Broker) registerManagementRoutes(mux *http.ServeMux) {
 			"count":  len(stats),
 			"topics": stats,
 		})
+	}))
+
+	mux.HandleFunc("DELETE /clients/{id}", authed(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if decoded, err := url.PathUnescape(id); err == nil {
+			id = decoded
+		}
+		if id == "" {
+			writeJSONError(w, http.StatusBadRequest, "client ID is required")
+			return
+		}
+		disconnected := b.broker.DisconnectClient(id)
+		if !disconnected {
+			writeJSONError(w, http.StatusNotFound, "no such connected client")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"disconnected": true, "client_id": id})
+	}))
+
+	mux.HandleFunc("POST /publish", authed(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		var req struct {
+			Topic   string `json:"topic"`
+			Payload []byte `json:"payload"`
+			QoS     uint8  `json:"qos"`
+			Retain  bool   `json:"retain"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid publish body")
+			return
+		}
+		if req.Topic == "" {
+			writeJSONError(w, http.StatusBadRequest, "topic is required")
+			return
+		}
+		if err := b.broker.Publish(r.Context(), req.Topic, req.Payload, req.QoS, req.Retain); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"published": true, "topic": req.Topic})
+	}))
+
+	mux.HandleFunc("DELETE /retained/{topic...}", authed(func(w http.ResponseWriter, r *http.Request) {
+		topic := r.PathValue("topic")
+		if decoded, err := url.PathUnescape(topic); err == nil {
+			topic = decoded
+		}
+		if topic == "" {
+			writeJSONError(w, http.StatusBadRequest, "topic is required")
+			return
+		}
+		deleted, err := b.broker.DeleteRetained(r.Context(), topic)
+		if err != nil {
+			writeJSONError(w, http.StatusBadGateway, "failed to delete retained message")
+			return
+		}
+		if !deleted {
+			writeJSONError(w, http.StatusNotFound, "no retained message")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "topic": topic})
 	}))
 }
 

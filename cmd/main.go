@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/X1aSheng/shark-mqtt/api"
 	"github.com/X1aSheng/shark-mqtt/broker"
@@ -37,6 +38,8 @@ func main() {
 
 	var allowAllAuth bool
 	var authFile string
+	var authHTTPURL string
+	var authHTTPAuthorization string
 	flag.StringVar(&cfg.ListenAddr, "addr", cfg.ListenAddr, "listen address (host:port)")
 	flag.IntVar(&cfg.MaxConnections, "max-conn", cfg.MaxConnections, "maximum number of connections (0 = unlimited)")
 	flag.BoolVar(&cfg.TLSEnabled, "tls", cfg.TLSEnabled, "enable TLS")
@@ -45,6 +48,8 @@ func main() {
 	flag.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "log level (debug/info/warn/error)")
 	flag.BoolVar(&allowAllAuth, "allow-all", false, "allow all connections without authentication (DEVELOPMENT ONLY)")
 	flag.StringVar(&authFile, "auth-file", "", "path to a YAML/JSON user credentials file (bcrypt hashes recommended)")
+	flag.StringVar(&authHTTPURL, "auth-http-url", "", "HTTP authentication endpoint")
+	flag.StringVar(&authHTTPAuthorization, "auth-http-authorization", "", "HTTP authentication Authorization header")
 	flag.Parse()
 
 	// Load order (audit): defaults <- environment (MQTT_*) <- config file
@@ -100,6 +105,14 @@ func main() {
 	if flagAuthFileSet {
 		cfg.AuthFile = authFile
 	}
+	flag.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "auth-http-url":
+			cfg.AuthHTTPURL = authHTTPURL
+		case "auth-http-authorization":
+			cfg.AuthHTTPAuthorization = authHTTPAuthorization
+		}
+	})
 
 	addrSet := false
 	flag.Visit(func(f *flag.Flag) {
@@ -145,6 +158,7 @@ func main() {
 	var brokerOpts []api.Option
 	brokerOpts = append(brokerOpts, api.WithConfig(cfg))
 	brokerOpts = append(brokerOpts, api.WithVersion(Version))
+	var fileAuth *broker.FileAuth
 
 	// Wire a real logger from config (audit: broker logs were previously
 	// discarded because no logger was attached and log_level/log_format had
@@ -155,6 +169,16 @@ func main() {
 	case allowAllAuth:
 		fmt.Fprintln(os.Stderr, "WARNING: --allow-all enabled — all connections accepted without authentication. Do NOT use in production.")
 		brokerOpts = append(brokerOpts, api.WithAuth(broker.AllowAllAuth{}))
+	case cfg.AuthHTTPURL != "":
+		httpAuth, err := broker.NewHTTPAuth(cfg.AuthHTTPURL, time.Duration(cfg.AuthHTTPTimeout))
+		if err != nil {
+			log.Fatalf("Failed to configure HTTP authentication: %v", err)
+		}
+		if cfg.AuthHTTPAuthorization != "" {
+			httpAuth.SetAuthorization(cfg.AuthHTTPAuthorization)
+		}
+		fmt.Printf("Authentication enabled via HTTP: %s\n", cfg.AuthHTTPURL)
+		brokerOpts = append(brokerOpts, api.WithAuth(httpAuth))
 	case cfg.AuthFile != "":
 		// Real authentication from a credential file (audit: the CLI could
 		// previously only run deny-all or allow-all, so production
@@ -163,6 +187,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("Failed to load auth file %s: %v", cfg.AuthFile, err)
 		}
+		fileAuth = fa
 		fmt.Printf("Authentication enabled via %s\n", cfg.AuthFile)
 		brokerOpts = append(brokerOpts, api.WithAuth(fa))
 	default:
@@ -173,6 +198,7 @@ func main() {
 		// stdout nobody reads. Failing closed is the only safe default here.
 		fmt.Fprintln(os.Stderr, "FATAL: no authenticator configured.")
 		fmt.Fprintln(os.Stderr, "  Provide -auth-file <users.yaml> (or auth_file in the config) for production,")
+		fmt.Fprintln(os.Stderr, "  or provide -auth-http-url <endpoint> for remote authentication.")
 		fmt.Fprintln(os.Stderr, "  or pass --allow-all explicitly if you really accept every client.")
 		os.Exit(1)
 	}
@@ -203,6 +229,18 @@ func main() {
 
 	fmt.Printf("PID: %d\n", os.Getpid())
 	fmt.Println("Press Ctrl+C to stop")
+
+	if fileAuth != nil {
+		go func() {
+			for range reloadAuthSignals() {
+				if err := fileAuth.LoadFile(cfg.AuthFile); err != nil {
+					log.Printf("Failed to reload auth file %s: %v", cfg.AuthFile, err)
+				} else {
+					log.Printf("Reloaded auth file %s", cfg.AuthFile)
+				}
+			}
+		}()
+	}
 
 	// Wait for signal
 	<-ctx.Done()

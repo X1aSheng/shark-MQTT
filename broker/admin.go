@@ -3,7 +3,15 @@ package broker
 // Read-only introspection used by the management API, plus the two explicit
 // disconnect entry points an operator can call.
 
-import "time"
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/X1aSheng/shark-mqtt/protocol"
+	"github.com/X1aSheng/shark-mqtt/store"
+)
 
 type ClientInfo struct {
 	ClientID string `json:"client_id"`
@@ -123,4 +131,77 @@ func (b *Broker) DisconnectAllClients() int {
 		}
 	}
 	return n
+}
+
+// Publish delivers an operator-authored MQTT PUBLISH through the normal broker
+// routing path. It is primarily used by the management API and programmatic
+// embedders that need an internal publish without opening a network connection.
+func (b *Broker) Publish(ctx context.Context, topic string, payload []byte, qos uint8, retain bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !protocol.ValidatePublishTopic(topic) {
+		return fmt.Errorf("invalid publish topic %q", topic)
+	}
+	if qos > 2 {
+		return fmt.Errorf("invalid publish qos %d", qos)
+	}
+
+	pkt := &protocol.PublishPacket{
+		FixedHeader: protocol.FixedHeader{
+			PacketType: protocol.PacketTypePublish,
+			QoS:        qos,
+			Retain:     retain,
+		},
+		Topic:   topic,
+		Payload: append([]byte(nil), payload...),
+	}
+	b.handlePublish(ctx, "", nil, pkt)
+	return nil
+}
+
+// DeleteRetained removes a retained message by exact topic.
+func (b *Broker) DeleteRetained(ctx context.Context, topic string) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if !protocol.ValidatePublishTopic(topic) {
+		return false, fmt.Errorf("invalid retained topic %q", topic)
+	}
+	if b.retainedStore == nil {
+		return false, nil
+	}
+
+	stripe := &b.retainedStripes[retainedStripeIndex(topic)]
+	stripe.Lock()
+	defer stripe.Unlock()
+
+	existed := false
+	if _, err := b.retainedStore.GetRetained(ctx, topic); err == nil {
+		existed = true
+	} else if !storeErrNotFound(err) {
+		return false, err
+	}
+	if !existed {
+		return false, nil
+	}
+	if err := b.retainedStore.DeleteRetained(ctx, topic); err != nil {
+		return false, err
+	}
+	b.retainedCount.Add(-1)
+	b.retainedMu.Lock()
+	delete(b.retainedExpirations, topic)
+	b.retainedMu.Unlock()
+	b.metrics.SetRetainedMessages(int(b.retainedCount.Load()))
+	return true, nil
+}
+
+func storeErrNotFound(err error) bool {
+	return errors.Is(err, store.ErrRetainedNotFound)
 }

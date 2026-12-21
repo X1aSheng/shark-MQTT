@@ -209,6 +209,24 @@ auth_file: "/etc/shark-mqtt/users.yaml"
 export MQTT_AUTH_FILE="/etc/shark-mqtt/users.yaml"
 ```
 
+### HTTP Authentication
+
+Set `auth_http_url` to authenticate MQTT credentials by POSTing JSON to an
+external endpoint. The endpoint receives `client_id`, `username`, and
+`password`; HTTP 2xx means accepted and every other status means rejected.
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `auth_http_url` | string | - | HTTP authentication endpoint |
+| `auth_http_timeout` | duration | `5s` | Authentication request timeout |
+| `auth_http_authorization` | string | - | Optional static Authorization header |
+
+```yaml
+auth_http_url: "https://auth.example.com/mqtt"
+auth_http_timeout: "3s"
+auth_http_authorization: "Bearer service-token"
+```
+
 ### Management Endpoint Configuration
 
 The management endpoints (`/clients`, `/topics`) expose client IDs, usernames

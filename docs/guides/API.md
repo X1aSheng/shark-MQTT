@@ -174,12 +174,21 @@ metrics_addr: "127.0.0.1:19090"
 |----------|---------|
 | `GET /clients` | `{"count", "online", "clients": [...]}` |
 | `GET /clients/{id}` | One client, or `404` |
+| `DELETE /clients/{id}` | Disconnect one connected client |
 | `GET /topics` | `{"count", "topics": [...]}` |
 | `GET /topics?filter=<f>` | Narrowed server-side |
+| `POST /publish` | Publish a broker-authored message |
+| `DELETE /retained/{topic}` | Delete an exact retained topic |
 
 Authenticate with `Authorization: Bearer <token>` or `?token=<token>`
-(constant-time comparison). Every endpoint is GET/HEAD only; other methods get
-`405` with an `Allow` header.
+(constant-time comparison). GET/HEAD endpoints reject mutation methods with
+`405`; mutation endpoints require the same bearer/query token.
+
+The diagnostic publish body is:
+
+```json
+{"topic":"devices/room1/temp","payload":"NDIuNQ==","qos":1,"retain":false}
+```
 
 **Client fields:** `client_id`, `username`, `online`, `protocol_version`,
 `clean_start`, `keep_alive`, `connected_at`, `last_activity`,

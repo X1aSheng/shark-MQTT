@@ -105,6 +105,13 @@ type Config struct {
 	// --allow-all flag overrides this.
 	AuthFile string `yaml:"auth_file" toml:"auth_file" env:"MQTT_AUTH_FILE"`
 
+	// AuthHTTPURL enables remote username/password authentication through an
+	// HTTP POST endpoint. AuthHTTPAuthorization is an optional static header
+	// value, typically a service bearer token.
+	AuthHTTPURL           string   `yaml:"auth_http_url" toml:"auth_http_url" env:"MQTT_AUTH_HTTP_URL"`
+	AuthHTTPTimeout       Duration `yaml:"auth_http_timeout" toml:"auth_http_timeout" env:"MQTT_AUTH_HTTP_TIMEOUT"`
+	AuthHTTPAuthorization string   `yaml:"auth_http_authorization" toml:"auth_http_authorization" env:"MQTT_AUTH_HTTP_AUTHORIZATION"`
+
 	// Metrics
 	// MetricsEnabled controls whether the /metrics endpoint is served on the
 	// metrics listener. /healthz and /readyz are always served so probes and
@@ -156,6 +163,7 @@ func DefaultConfig() *Config {
 		StorageBackend:            "memory",
 		LogLevel:                  "info",
 		LogFormat:                 "text",
+		AuthHTTPTimeout:           Duration(5 * time.Second),
 		MetricsEnabled:            true,
 		MetricsAddr:               DefaultMetricsAddr,
 	}

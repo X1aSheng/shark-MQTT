@@ -7,6 +7,17 @@ This project uses semantic versioning. Pre-release tags use the form
 
 ## Unreleased
 
+### Management writes, HTTP authentication and cluster foundations
+
+- Added authenticated management writes: disconnect a client, publish a
+  diagnostic MQTT PUBLISH, and delete an exact retained topic.
+- Added `broker.HTTPAuth` plus CLI/config support for remote HTTP authentication
+  and `SIGHUP` reload of credential files on Unix.
+- Added `cluster` package primitives for static discovery, subscription routing,
+  generation-fenced session ownership and cluster-level shared-subscription
+  round-robin.
+- Raised the CI coverage gate from 55% to 60%.
+
 ### Security-related defaults, connection accounting and fan-out fixes (2026-10-17)
 
 A full-project review produced 23 defects plus a documentation pass. Two of the
