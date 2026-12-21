@@ -214,6 +214,8 @@ export MQTT_AUTH_FILE="/etc/shark-mqtt/users.yaml"
 Set `auth_http_url` to authenticate MQTT credentials by POSTing JSON to an
 external endpoint. The endpoint receives `client_id`, `username`, and
 `password`; HTTP 2xx means accepted and every other status means rejected.
+Remote endpoints must use HTTPS. Plain HTTP is accepted only for loopback
+development endpoints, and redirects are not followed.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|

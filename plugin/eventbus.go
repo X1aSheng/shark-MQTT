@@ -148,13 +148,17 @@ type Bus struct {
 	// stopped makes Publish a no-op after Stop, so a broker shutting down does
 	// not push events at plugins that are already gone.
 	stopped atomic.Bool
+	// execSlots bounds timed-out subscriber goroutines that ignore their
+	// context. A slot remains occupied until Handle actually returns.
+	execSlots chan struct{}
 }
 
 // NewBus creates a running event bus.
 func NewBus() *Bus {
 	return &Bus{
-		subs:    make(map[Event][]Subscriber),
-		timeout: 5 * time.Second,
+		subs:      make(map[Event][]Subscriber),
+		timeout:   5 * time.Second,
+		execSlots: make(chan struct{}, maxConcurrentHooks),
 	}
 }
 
@@ -278,17 +282,24 @@ func (b *Bus) deliver(ctx context.Context, s Subscriber, ev EventData, timeout t
 	handleCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	select {
+	case b.execSlots <- struct{}{}:
+	default:
+		return fmt.Errorf("subscriber execution limit reached (%d)", maxConcurrentHooks)
+	}
+
 	// The result is written exactly once: the deferred recover assigns it and
 	// the normal path assigns it, but never both. A second send would block on a
 	// full channel and leak the goroutine.
 	var result error
 	done := make(chan struct{})
 	go func() {
-		defer close(done)
 		defer func() {
 			if r := recover(); r != nil {
 				result = fmt.Errorf("panicked on %s: %v", ev.Event, r)
 			}
+			<-b.execSlots
+			close(done)
 		}()
 		result = s.Handle(handleCtx, ev)
 	}()

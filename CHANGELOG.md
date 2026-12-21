@@ -7,6 +7,13 @@ This project uses semantic versioning. Pre-release tags use the form
 
 ## Unreleased
 
+### Event bus saturation bound
+
+- Capped timed-out event-bus subscriber executions at 256, matching the
+  lifecycle hook bound. Subscribers that ignore cancellation can no longer
+  create an unbounded goroutine per event; once the cap is reached, new
+  deliveries are reported as dropped until slots recover.
+
 ### Management writes, HTTP authentication and cluster foundations
 
 - Added authenticated management writes: disconnect a client, publish a
@@ -14,8 +21,10 @@ This project uses semantic versioning. Pre-release tags use the form
 - Added `broker.HTTPAuth` plus CLI/config support for remote HTTP authentication
   and `SIGHUP` reload of credential files on Unix.
 - Added `cluster` package primitives for static discovery, subscription routing,
-  generation-fenced session ownership and cluster-level shared-subscription
-  round-robin.
+  atomic route snapshots, authenticated publish RPC, generation-fenced session
+  ownership and cluster-level shared-subscription round-robin. The broker does
+  not yet integrate the cluster package; see `docs/architecture/CLUSTER-MVP.md`
+  for required remaining steps and deployment warning.
 - Raised the CI coverage gate from 55% to 60%.
 
 ### Security-related defaults, connection accounting and fan-out fixes (2026-10-17)

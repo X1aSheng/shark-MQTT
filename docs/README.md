@@ -39,6 +39,7 @@ docs/
 | Section | Description |
 |---------|-------------|
 | [Architecture](architecture/ARCHITECTURE.md) | System design, components & data flow |
+| [Cluster MVP Design](architecture/CLUSTER-MVP.md) | Cluster primitives, RPC boundary, and production acceptance gates |
 | [API Reference](guides/API.md) | Go API docs, broker options, examples |
 | [Configuration](guides/CONFIGURATION.md) | All config options (YAML, env, code) |
 | [Security](architecture/SECURITY.md) | TLS, auth, bcrypt, rate limiting |

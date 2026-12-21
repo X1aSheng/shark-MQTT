@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -26,17 +29,32 @@ type httpAuthRequest struct {
 }
 
 // NewHTTPAuth creates an HTTP authenticator. timeout <= 0 uses 5 seconds.
-func NewHTTPAuth(url string, timeout time.Duration) (*HTTPAuth, error) {
-	if url == "" {
-		return nil, fmt.Errorf("http auth: URL is required")
+func NewHTTPAuth(endpoint string, timeout time.Duration) (*HTTPAuth, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || !u.IsAbs() || u.Host == "" || u.User != nil || u.Fragment != "" ||
+		(u.Scheme != "https" && u.Scheme != "http") ||
+		(u.Scheme == "http" && !isLoopbackAuthHost(u.Hostname())) {
+		return nil, fmt.Errorf("http auth: endpoint must use HTTPS (HTTP is allowed only on loopback)")
 	}
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
+	client := &http.Client{Timeout: timeout}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
 	return &HTTPAuth{
-		url:    url,
-		client: &http.Client{Timeout: timeout},
+		url:    endpoint,
+		client: client,
 	}, nil
+}
+
+func isLoopbackAuthHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // SetAuthorization adds a static Authorization header to authentication calls.

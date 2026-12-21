@@ -1,5 +1,11 @@
 # Shark-MQTT 集群可行性架构评审（Cluster Feasibility Review）
 
+> **状态更新（2026-12-21）**：本文是 2026-09-10 的历史评审，不代表当前
+> 源码状态。新增的 `cluster/` 包已有静态发现、进程内路由/租约/共享调度原语和
+> 带 bearer token 的 HTTP 发布 RPC，但这些尚未与 broker 订阅/投递路径集成，且会话
+> lease 仍为进程内存。项目仍**不支持多副本生产部署**。实施顺序与验收标准见
+> [Cluster MVP Design](CLUSTER-MVP.md)。
+
 - **文档类型**：架构评审（Architecture Review）
 - **作者**：架构师 高见远（Gao）
 - **日期**：2026-09-10
